@@ -1,5 +1,7 @@
 import sys
 import re
+from contextvars import ContextVar
+from threading import Lock
 
 import ply.yacc as yacc
 from pytest_dsl.core.lexer import tokens
@@ -685,10 +687,9 @@ def p_unary_expr(p):
         p[0] = p[1]
 
 
-# 全局变量用于存储解析错误
-_parse_errors = []
-_parse_source = ""
+_parse_diagnostics = ContextVar('parse_diagnostics', default=None)
 _expression_parser = None
+_expression_parse_lock = Lock()
 
 
 TOKEN_LABELS = {
@@ -728,9 +729,8 @@ BLOCK_START_PATTERN = re.compile(
 BLOCK_END_PATTERN = re.compile(r'^\s*end\b')
 
 
-def _source_lines(content=None):
-    source = _parse_source if content is None else content
-    return source.splitlines() or [""]
+def _source_lines(content):
+    return content.splitlines() or [""]
 
 
 def _column_from_position(content, position):
@@ -837,8 +837,8 @@ def _lexer_suggestion(error_type):
     return "该字符不属于 DSL 语法，请删除或改成字符串内容。"
 
 
-def _build_syntax_error(token=None, eof=False, content=None):
-    source = _parse_source if content is None else content
+def _build_syntax_error(source, token):
+    eof = token is None
     if eof:
         lines = _source_lines(source)
         line = len(lines)
@@ -926,12 +926,12 @@ def _prepare_lexer(lexer):
     lexer.dsl_errors = []
 
 
-def _merge_parse_and_lexer_errors(lexer, content):
+def _merge_parse_and_lexer_errors(lexer, content, parse_errors):
     lexer_errors = [
         _build_lexer_error(raw_error, content)
         for raw_error in getattr(lexer, 'dsl_errors', [])
     ]
-    errors = lexer_errors + _parse_errors
+    errors = lexer_errors + parse_errors
     return sorted(
         errors,
         key=lambda error: (
@@ -970,12 +970,10 @@ def format_parse_errors(errors, file_path=None):
 
 
 def p_error(p):
-    global _parse_errors
-    if p:
-        _parse_errors.append(_build_syntax_error(p))
-        # 不再直接打印，而是存储错误信息
-    else:
-        _parse_errors.append(_build_syntax_error(eof=True))
+    diagnostics = _parse_diagnostics.get()
+    if diagnostics is not None:
+        content, errors = diagnostics
+        errors.append(_build_syntax_error(content, p))
 
 
 def get_parser(debug=False):
@@ -1002,30 +1000,24 @@ def get_expression_parser(debug=False):
     return _expression_parser
 
 
-def parse_with_error_handling(content, lexer=None):
-    """带错误处理的解析函数
-
-    Args:
-        content: DSL内容
-        lexer: 词法分析器实例
-
-    Returns:
-        tuple: (AST节点, 错误列表)
-    """
-    global _parse_errors, _parse_source
-    _parse_errors = []  # 清空之前的错误
-    _parse_source = content
-
+def _parse_collecting_errors(content, lexer, make_parser):
     if lexer is None:
         from pytest_dsl.core.lexer import get_lexer
         lexer = get_lexer()
 
     _prepare_lexer(lexer)
-    parser = get_parser()
-    ast = parser.parse(content, lexer=lexer)
+    parse_errors = []
+    token = _parse_diagnostics.set((content, parse_errors))
+    try:
+        ast = make_parser().parse(content, lexer=lexer)
+    finally:
+        _parse_diagnostics.reset(token)
+    return ast, _merge_parse_and_lexer_errors(lexer, content, parse_errors)
 
-    # 返回AST和错误列表
-    return ast, _merge_parse_and_lexer_errors(lexer, content)
+
+def parse_with_error_handling(content, lexer=None):
+    """解析 DSL 文档并返回 (AST 节点, 错误列表)。"""
+    return _parse_collecting_errors(content, lexer, get_parser)
 
 
 def parse_expression_fragment(content, lexer=None):
@@ -1038,18 +1030,9 @@ def parse_expression_fragment(content, lexer=None):
     Returns:
         tuple: (表达式AST节点, 错误列表)
     """
-    global _parse_errors, _parse_source
-    _parse_errors = []
-    _parse_source = content
-
-    if lexer is None:
-        from pytest_dsl.core.lexer import get_lexer
-        lexer = get_lexer()
-
-    _prepare_lexer(lexer)
-    parser = get_expression_parser()
-    ast = parser.parse(content, lexer=lexer)
-    return ast, _merge_parse_and_lexer_errors(lexer, content)
+    # PLY 的解析器实例在 parse 过程中持有栈，复用时需要串行访问。
+    with _expression_parse_lock:
+        return _parse_collecting_errors(content, lexer, get_expression_parser)
 
 # 定义远程关键字调用的语法规则
 

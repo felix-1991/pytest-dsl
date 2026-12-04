@@ -41,7 +41,7 @@ class KeywordInfo:
     def category_name(self) -> str:
         """获取关键字功能分类"""
         if self._functional_category is None:
-            self._functional_category = self.info.get('category', '其他')
+            self._functional_category = self.info.get('category') or '其他'
         return self._functional_category
 
     @property
@@ -91,12 +91,15 @@ class KeywordInfo:
         func = self.info.get('func')
         if func and hasattr(func, '__doc__') and func.__doc__:
             return func.__doc__.strip()
-        return ""
+        return self.info.get('description') or ""
 
     @property
     def returns(self) -> Optional[Dict[str, str]]:
         """获取结构化返回值信息"""
         returns = self.info.get('returns')
+        if isinstance(returns, str):
+            returns_type = returns.strip()
+            return {'type': returns_type, 'description': ''} if returns_type else None
         if returns:
             return {
                 'type': returns.get('type', ''),
@@ -424,7 +427,7 @@ class KeywordLister:
         lines.append("-" * 60)
 
         # 根据group_by选项分组显示
-        if options.group_by == 'category':
+        if options.group_by in ('category', 'functional'):
             self._add_category_groups(lines, keywords)
         elif options.group_by == 'tags':
             self._add_tag_groups(lines, keywords)

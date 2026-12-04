@@ -6,7 +6,9 @@ pytest-dsl命令行入口
 
 import sys
 import argparse
+import json
 import os
+from contextlib import nullcontext, redirect_stdout
 from pathlib import Path
 
 from pytest_dsl.core.lexer import get_lexer
@@ -198,23 +200,31 @@ def list_keywords(output_format='json', name_filter=None,
                   tags_filter=None, output_file=None,
                   include_remote=False, group_by='source'):
     """罗列所有关键字信息（简化版，调用统一的工具函数）"""
-    print("正在加载关键字...")
+    print("正在加载关键字...", file=sys.stderr)
 
     # 使用统一的工具函数
     try:
-        utils_list_keywords(
-            output_format=output_format,
-            name_filter=name_filter,
-            category_filter=category_filter,
-            category_name_filter=category_name_filter,
-            tags_filter=tags_filter,
-            include_remote=include_remote,
-            output_file=output_file,
-            print_summary=True,
-            group_by=group_by
-        )
+        diagnostics = (redirect_stdout(sys.stderr)
+                       if output_format == 'json' and not output_file
+                       else nullcontext())
+        with diagnostics:
+            result = utils_list_keywords(
+                output_format=output_format,
+                name_filter=name_filter,
+                category_filter=category_filter,
+                category_name_filter=category_name_filter,
+                tags_filter=tags_filter,
+                include_remote=include_remote,
+                output_file=output_file,
+                print_summary=True,
+                group_by=group_by
+            )
+        if isinstance(result, str):
+            print(result)
+        elif isinstance(result, dict):
+            print(json.dumps(result, ensure_ascii=False, indent=2))
     except Exception as e:
-        print(f"列出关键字失败: {e}")
+        print(f"列出关键字失败: {e}", file=sys.stderr)
         raise
 
 
@@ -441,16 +451,8 @@ def main_list_keywords():
     )
     parser.add_argument(
         '--functional-category',
-        choices=[
-            'http', 'assertion', 'data', 'system', 'variable', 'utility', 
-            'control', 'file', 'database', 'ui', 'performance', 'security', 'other', 'all'
-        ],
         default='all',
-        help='功能分类：http(HTTP请求)、assertion(断言验证)、data(数据操作)、'
-             'system(系统操作)、variable(变量管理)、utility(实用工具)、'
-             'control(控制流程)、file(文件操作)、database(数据库)、'
-             'ui(UI操作)、performance(性能测试)、security(安全测试)、'
-             'other(其他)、all(全部，默认)'
+        help='按功能分类名称筛选，例如 HTTP、系统/等待 或业务/认证。all 为全部（默认）'
     )
     parser.add_argument(
         '--tags', nargs='*', default=None,

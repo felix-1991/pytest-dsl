@@ -1,12 +1,11 @@
 import os
-from pytest_dsl.core.lexer import get_lexer
-from pytest_dsl.core.parser import get_parser, Node
+from pytest_dsl.core.parser import Node, format_parse_errors, parse_with_error_handling
 from pytest_dsl.core.dsl_executor import DSLExecutor
 from pytest_dsl.core.keyword_manager import keyword_manager
 from pytest_dsl.core.reporting import print_verbose
 
 
-def _extract_tag_values(raw_tags) -> list:
+def extract_tag_values(raw_tags) -> list:
     """从 AST 标签节点列表中提取去重保序的标签文本。"""
     result = []
     seen = set()
@@ -41,7 +40,7 @@ def extract_file_keyword_metadata(ast: Node) -> dict:
     seen_tags = set()
     for item in metadata_node.children:
         if item.type == '@tags':
-            for tag in _extract_tag_values(item.value):
+            for tag in extract_tag_values(item.value):
                 if tag not in seen_tags:
                     seen_tags.add(tag)
                     tags.append(tag)
@@ -81,7 +80,7 @@ def extract_custom_keyword_metadata(node: Node,
     if metadata_node:
         for item in metadata_node.children:
             if item.type == '@tags':
-                for tag in _extract_tag_values(item.value):
+                for tag in extract_tag_values(item.value):
                     if tag not in seen_tags:
                         seen_tags.add(tag)
                         tags.append(tag)
@@ -238,9 +237,7 @@ class CustomKeywordManager:
                 content = f.read()
 
             # 解析文件获取导入信息
-            lexer = get_lexer()
-            parser = get_parser()
-            ast = parser.parse(content, lexer=lexer)
+            ast = self._parse_resource_content(content, file_path)
 
             if ast.type == 'Start' and ast.children:
                 metadata_node = ast.children[0]
@@ -322,15 +319,22 @@ class CustomKeywordManager:
             file_path: 文件路径
         """
         # 解析资源文件
-        lexer = get_lexer()
-        parser = get_parser()
-        ast = parser.parse(content, lexer=lexer)
+        ast = self._parse_resource_content(content, file_path)
 
         # 处理导入指令
         self._process_imports(ast, os.path.dirname(file_path))
 
         # 注册关键字
         self._register_keywords_from_ast(ast, file_path)
+
+    @staticmethod
+    def _parse_resource_content(content: str, source_name: str) -> Node:
+        ast, errors = parse_with_error_handling(content)
+        if errors:
+            raise ValueError(
+                "DSL解析错误:\n" + format_parse_errors(errors, file_path=source_name)
+            )
+        return ast
 
     def _process_imports(self, ast: Node, base_dir: str) -> None:
         """处理资源文件中的导入指令
@@ -505,17 +509,19 @@ class CustomKeywordManager:
 
             return result
 
-        if keyword_metadata.get('description'):
-            custom_keyword_executor.__doc__ = keyword_metadata['description']
-
         # 注册自定义关键字到关键字管理器
-        keyword_manager.register(
+        registered_executor = keyword_manager.register(
             keyword_name,
             parameters,
             category=keyword_metadata.get('category'),
             tags=keyword_metadata.get('tags') or None,
             returns=keyword_metadata.get('returns'),
         )(custom_keyword_executor)
+        # DSL 的返回契约由 @returns 声明，描述文本可包含任意段落。
+        description = keyword_metadata['description']
+        if description:
+            custom_keyword_executor.__doc__ = description
+            registered_executor.__doc__ = description
 
         print_verbose(f"已注册自定义关键字: {keyword_name} 来自文件: {file_path}")
 
@@ -535,9 +541,7 @@ class CustomKeywordManager:
         """
         try:
             # 解析DSL内容
-            lexer = get_lexer()
-            parser = get_parser()
-            ast = parser.parse(dsl_content, lexer=lexer)
+            ast = self._parse_resource_content(dsl_content, source_name)
 
             # 收集注册前的关键字列表
             existing_keywords = (
@@ -583,23 +587,7 @@ class CustomKeywordManager:
             Exception: 解析失败或未找到指定关键字时抛出异常
         """
         try:
-            # 解析DSL内容
-            lexer = get_lexer()
-            parser = get_parser()
-
-            # 使用带错误处理的解析函数
-            from pytest_dsl.core.parser import (
-                format_parse_errors,
-                parse_with_error_handling,
-            )
-            ast, parse_errors = parse_with_error_handling(dsl_content, lexer)
-
-            if parse_errors:
-                error_msg = "DSL解析错误:\n" + format_parse_errors(parse_errors)
-                raise ValueError(error_msg)
-
-            if ast is None:
-                raise ValueError("DSL解析返回空结果")
+            ast = self._parse_resource_content(dsl_content, source_name)
 
             # 查找指定的关键字定义
             if ast.type == 'Start' and len(ast.children) >= 2:

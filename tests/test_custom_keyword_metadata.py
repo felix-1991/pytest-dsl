@@ -1,5 +1,10 @@
+import json
+import sys
+from types import SimpleNamespace
+
 import pytest
 
+from pytest_dsl.cli import main_list_keywords
 from pytest_dsl.core.custom_keyword_manager import (
     custom_keyword_manager,
     extract_custom_keyword_metadata,
@@ -8,9 +13,10 @@ from pytest_dsl.core.custom_keyword_manager import (
 from pytest_dsl.core.dsl_executor import DSLExecutor
 from pytest_dsl.core.keyword_loader import KeywordLoader
 from pytest_dsl.core.keyword_manager import keyword_manager
-from pytest_dsl.core.keyword_utils import KeywordFormatter, KeywordInfo
+from pytest_dsl.core.keyword_utils import KeywordFormatter, KeywordInfo, keyword_lister
 from pytest_dsl.core.parser import parse_with_error_handling
 from pytest_dsl.core.validator import DSLValidator
+from pytest_dsl.remote.keyword_client import RemoteKeywordClient
 from pytest_dsl.remote.keyword_server import RemoteKeywordServer
 
 
@@ -129,6 +135,12 @@ end
     assert scanned["用户登录"]["description"] == "根据用户名密码生成会话令牌"
     assert scanned["用户登录"]["returns"] == "str"
 
+    formatter = KeywordFormatter()
+    static_info = KeywordInfo("用户登录", scanned["用户登录"], scanned)
+    static_json = formatter.format_json(static_info)
+    assert static_json["documentation"] == "根据用户名密码生成会话令牌"
+    assert static_json["returns"] == {"type": "str", "description": ""}
+
     # KeywordInfo 与 Formatter 正常渲染
     kw_info = KeywordInfo("用户登录", login_info, scanned)
     assert kw_info.tags == {"公共", "认证", "登录"}
@@ -137,7 +149,6 @@ end
     assert kw_info.documentation == "根据用户名密码生成会话令牌"
     assert kw_info.returns == {"type": "str", "description": ""}
 
-    formatter = KeywordFormatter()
     formatted_text = formatter.format_text(kw_info)
     assert "标签: 公共, 登录, 认证" in formatted_text
     assert "说明: 根据用户名密码生成会话令牌" in formatted_text
@@ -154,6 +165,19 @@ end
     assert contract["category"] == "业务/认证"
     assert contract["documentation"] == "根据用户名密码生成会话令牌"
     assert contract["returns"] == {"type": "str", "description": ""}
+
+    # 客户端注册远程别名后，仍可按 DSL 分类和标签查询。
+    client = RemoteKeywordClient(alias="元信息服务")
+    client._rpc_call = lambda method, name, **kwargs: getattr(server, method)(name)
+    client._register_remote_keyword("用户登录")
+    remote_name = "元信息服务|用户登录"
+    remote_info = KeywordInfo(remote_name, keyword_manager.get_keyword_info(remote_name))
+    assert remote_info.category == "remote"
+    assert remote_info.category_name == "业务/认证"
+    assert remote_info.tags == {"公共", "认证", "登录"}
+    assert remote_name in keyword_manager.get_keywords_by_tags(["登录"])
+    assert remote_info.documentation == contract["documentation"]
+    assert remote_info.returns == contract["returns"]
 
     # 执行自定义关键字，确认元信息不影响实际执行与返回值
     result = keyword_manager.execute("用户登录", 用户名="alice", 密码="secret")
@@ -232,6 +256,126 @@ r2 = [内联有标签关键字], 输入: "B"
     assert tagged_info["tags"] == {"内联工具"}
 
 
+def test_hook_case_metadata_is_inherited_only_on_explicit_import(
+    cleanup_keywords, monkeypatch
+):
+    remote_case = '''
+@tags: [用例标签]
+@category: "用例分类"
+function 平台用例关键字 () do
+    @tags: [关键字标签]
+    return "loaded"
+end
+'''
+    executor = DSLExecutor(enable_hooks=False, enable_tracking=False)
+    executor.enable_hooks = True
+    monkeypatch.setenv("PYTEST_DSL_KEEP_VARIABLES", "1")
+    hook = SimpleNamespace(
+        dsl_list_cases=lambda: [[{"id": "platform_case"}]],
+        dsl_load_content=lambda dsl_id: [remote_case] if dsl_id == "platform_case" else [],
+    )
+    executor.hook_manager = SimpleNamespace(pm=SimpleNamespace(hook=hook))
+
+    ast, errors = parse_with_error_handling('result = [平台用例关键字]')
+    assert errors == []
+    executor.execute(ast)
+    assert executor.test_context.get("result") == "loaded"
+    info = keyword_manager.get_keyword_info("平台用例关键字")
+    assert info["tags"] == {"关键字标签"}
+    assert info["category"] == "用户关键字"
+
+    ast, errors = parse_with_error_handling(
+        '@import: "platform_case"\nresult = [平台用例关键字]'
+    )
+    assert errors == []
+    executor.execute(ast)
+    assert executor.test_context.get("result") == "loaded"
+    imported = keyword_manager.get_keyword_info("平台用例关键字")
+    assert imported["tags"] == {"关键字标签", "用例标签"}
+    assert imported["category"] == "用例分类"
+
+
+def test_description_does_not_create_return_contract(cleanup_keywords):
+    description = "关键字文档示例\nReturns:\n    example: 文档示例"
+    content = f'''
+function 多行描述关键字 () do
+    @description: """{description}"""
+    return 42
+end
+'''
+    custom_keyword_manager.register_keyword_from_dsl_content(content)
+
+    info = keyword_manager.get_keyword_info("多行描述关键字")
+    assert info["func"].__doc__ == description
+    assert info["returns"] is None
+    assert keyword_manager.execute("多行描述关键字") == 42
+
+
+def test_invalid_metadata_does_not_partially_load_resource(
+    tmp_path, cleanup_keywords, capsys
+):
+    resource = tmp_path / "invalid.resource"
+    content = '''function 无效返回声明 () do
+    @returns: ["int"]
+    return 1
+end
+function 后续关键字 () do
+    return 2
+end
+'''
+    resource.write_text(content, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="第 2 行"):
+        custom_keyword_manager.load_resource_file(str(resource))
+    with pytest.raises(ValueError, match="第 2 行"):
+        custom_keyword_manager.register_keyword_from_dsl_content(content)
+    assert KeywordLoader().scan_project_custom_keywords(str(tmp_path)) == {}
+    assert "第 2 行" in capsys.readouterr().out
+    assert keyword_manager.get_keyword_info("后续关键字") is None
+    assert str(resource) not in custom_keyword_manager.resource_cache
+
+    resource.write_text(content.replace('["int"]', '"int"'), encoding="utf-8")
+    custom_keyword_manager.load_resource_file(str(resource))
+    assert keyword_manager.execute("无效返回声明") == 1
+    assert keyword_manager.execute("后续关键字") == 2
+
+
+def test_list_cli_filters_and_groups_resource_metadata(
+    tmp_path, cleanup_keywords, monkeypatch, capsys
+):
+    resource = tmp_path / "cli.resource"
+    resource.write_text('''
+@category: "业务/订单"
+function 列表分类关键字 () do
+    @tags: [列表测试]
+    @description: "检查 CLI 分类筛选"
+    @returns: "int"
+    return 1
+end
+''', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(keyword_lister, "_project_custom_keywords", None)
+    monkeypatch.setattr(sys, "argv", [
+        "pytest-dsl-list", "--format", "text", "--functional-category", "业务/订单",
+        "--tags", "列表测试", "--group-by", "functional",
+    ])
+
+    main_list_keywords()
+
+    output = capsys.readouterr().out
+    assert "=== 业务 ===" in output
+    assert "  -- 订单 --" in output
+    assert "关键字: 列表分类关键字" in output
+    assert "说明: 检查 CLI 分类筛选" in output
+    assert "返回类型: int" in output
+
+    sys.argv[2] = "json"
+    main_list_keywords()
+    records = json.loads(capsys.readouterr().out)["keywords"]
+    assert [record["name"] for record in records] == ["列表分类关键字"]
+    assert records[0]["returns"] == {"type": "int", "description": ""}
+
+
 def test_validator_handles_custom_keyword_metadata():
     valid_dsl = '''
 @name: "元信息校验通过"
@@ -259,6 +403,7 @@ x = [校验关键字], 参数: "ok"
 
 function 空元信息关键字 () do
     @tags: []
+    @tags: ["   "]
     @description: ""
 
     return "done"
@@ -270,5 +415,5 @@ y = [空元信息关键字]
     is_valid2, issues2 = validator2.validate(empty_tags_dsl)
     assert is_valid2 is True
     warning_messages = [w.message for w in validator2.warnings]
-    assert any("空元信息关键字" in msg and "@tags" in msg for msg in warning_messages)
+    assert sum("空元信息关键字" in msg and "@tags" in msg for msg in warning_messages) == 2
     assert any("空元信息关键字" in msg and "@description" in msg for msg in warning_messages)

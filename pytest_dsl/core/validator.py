@@ -355,6 +355,8 @@ class DSLValidator:
 
     def _validate_custom_keyword_metadata(self, node: Node) -> None:
         """验证自定义关键字内部的元数据"""
+        from pytest_dsl.core.custom_keyword_manager import extract_tag_values
+
         keyword_name = node.value
         metadata_node = None
         for child in node.children[2:]:
@@ -367,7 +369,7 @@ class DSLValidator:
 
         for item in metadata_node.children:
             if item.type == '@tags':
-                if not item.value or len(item.value) == 0:
+                if not extract_tag_values(item.value):
                     self.warnings.append(DSLValidationError(
                         "元数据警告",
                         f"自定义关键字 '{keyword_name}' 的 @tags 不应为空列表",

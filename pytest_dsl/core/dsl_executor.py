@@ -55,6 +55,7 @@ class DSLExecutor:
         self.loop_handlers = LoopHandlers(self)
         self.remote_invoker = RemoteKeywordInvoker(self)
         self.imported_files = set()  # 跟踪已导入的文件，避免循环导入
+        self._auto_imported_hook_cases = set()
 
         # Hook相关配置
         self.enable_hooks = enable_hooks
@@ -367,10 +368,13 @@ class DSLExecutor:
                 # 如果hook返回了资源，导入它们
                 for case in cases:
                     case_id = case.get('id') or case.get('file_path', '')
-                    if case_id and case_id not in self.imported_files:
+                    if (case_id and
+                            case_id not in self.imported_files and
+                            case_id not in self._auto_imported_hook_cases):
                         try:
                             print_verbose(f"通过hook自动导入资源: {case_id}")
-                            self._handle_import(case_id)
+                            self._handle_import(
+                                case_id, inherit_file_metadata=False)
                         except Exception as e:
                             print(f"通过hook自动导入资源失败: {case_id}, 错误: {str(e)}")
                             continue
@@ -413,11 +417,12 @@ class DSLExecutor:
             # 自动导入失败不应该影响测试执行，只记录警告
             print(f"自动导入resources目录时出现警告: {str(e)}")
 
-    def _handle_import(self, file_path):
+    def _handle_import(self, file_path, *, inherit_file_metadata=True):
         """处理导入指令
 
         Args:
             file_path: 资源文件路径
+            inherit_file_metadata: 显式导入的 Hook 资源继承文件级元信息
         """
         # 防止循环导入
         if file_path in self.imported_files:
@@ -446,9 +451,12 @@ class DSLExecutor:
                 self._handle_custom_keywords_in_file(
                     ast,
                     source_name=file_path,
-                    inherit_file_metadata=True,
+                    inherit_file_metadata=inherit_file_metadata,
                 )
-                self.imported_files.add(file_path)
+                if inherit_file_metadata:
+                    self.imported_files.add(file_path)
+                else:
+                    self._auto_imported_hook_cases.add(file_path)
             else:
                 # 使用传统方式导入文件
                 from pytest_dsl.core.custom_keyword_manager import (

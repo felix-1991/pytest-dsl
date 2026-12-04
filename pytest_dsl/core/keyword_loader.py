@@ -17,8 +17,7 @@ from typing import Dict, Any, Optional, List
 
 from pytest_dsl.core.plugin_discovery import load_all_plugins, scan_local_keywords
 from pytest_dsl.core.keyword_manager import keyword_manager
-from pytest_dsl.core.lexer import get_lexer
-from pytest_dsl.core.parser import get_parser
+from pytest_dsl.core.parser import format_parse_errors, parse_with_error_handling
 from pytest_dsl.core.reporting import print_verbose
 
 
@@ -129,14 +128,14 @@ class KeywordLoader:
         if not resource_files:
             return custom_keywords
 
-        lexer = get_lexer()
-        parser = get_parser()
-
         for file_path in resource_files:
             try:
                 # 读取并解析文件
                 content = self._read_file(str(file_path))
-                ast = parser.parse(content, lexer=lexer)
+                ast, errors = parse_with_error_handling(content)
+                if errors:
+                    print(format_parse_errors(errors, file_path=str(file_path)))
+                    continue
 
                 # 查找自定义关键字定义
                 keywords_in_file = self._extract_custom_keywords_from_ast(

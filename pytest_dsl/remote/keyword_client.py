@@ -654,11 +654,15 @@ class RemoteKeywordClient:
             doc = ""
             param_details = []
             returns = None
+            category = None
+            tags = set()
 
             if contract:
                 param_details = contract.get('parameters', [])
                 doc = contract.get('documentation', '')
                 returns = contract.get('returns')
+                category = contract.get('category')
+                tags = set(contract.get('tags') or [])
                 param_names = [param['name'] for param in param_details]
             else:
                 param_names = self._rpc_call(
@@ -728,7 +732,7 @@ class RemoteKeywordClient:
 
             # 注册到关键字管理器，使用别名前缀
             remote_keyword_name = f"{self.alias}|{name}"
-            keyword_manager._keywords[remote_keyword_name] = {
+            keyword_info = {
                 'func': remote_func,
                 'mapping': {p['name']: p['mapping'] for p in parameters},
                 'parameters': [Parameter(**p) for p in parameters],
@@ -737,10 +741,14 @@ class RemoteKeywordClient:
                     if p['default'] is not None
                 },  # 添加默认值支持
                 'returns': returns,
+                'tags': tags,
                 'remote': True,  # 标记为远程关键字
                 'alias': self.alias,
                 'original_name': name
             }
+            if category:
+                keyword_info['category'] = category
+            keyword_manager._keywords[remote_keyword_name] = keyword_info
 
             # 缓存关键字信息
             self.keyword_cache[name] = {
