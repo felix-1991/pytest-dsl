@@ -298,6 +298,9 @@ class DSLValidator:
             if isinstance(node.value, str):
                 self._validate_variable_references(node.value)
 
+        elif node.type in ['CustomKeyword', 'Function']:
+            self._validate_custom_keyword_metadata(node)
+
         # 递归检查子节点
         for child in node.children:
             if isinstance(child, Node):
@@ -349,6 +352,34 @@ class DSLValidator:
             self.warnings.append(DSLValidationError(
                 "元数据警告", "建议添加@description元数据以描述测试用例功能"
             ))
+
+    def _validate_custom_keyword_metadata(self, node: Node) -> None:
+        """验证自定义关键字内部的元数据"""
+        keyword_name = node.value
+        metadata_node = None
+        for child in node.children[2:]:
+            if isinstance(child, Node) and child.type == 'KeywordMetadata':
+                metadata_node = child
+                break
+
+        if not metadata_node:
+            return
+
+        for item in metadata_node.children:
+            if item.type == '@tags':
+                if not item.value or len(item.value) == 0:
+                    self.warnings.append(DSLValidationError(
+                        "元数据警告",
+                        f"自定义关键字 '{keyword_name}' 的 @tags 不应为空列表",
+                        line=item.line_number
+                    ))
+            elif item.type in ('@description', '@category', '@returns'):
+                if item.value is None or not str(item.value).strip():
+                    self.warnings.append(DSLValidationError(
+                        "元数据警告",
+                        f"自定义关键字 '{keyword_name}' 的 {item.type} 不应为空",
+                        line=item.line_number
+                    ))
 
     def _validate_keywords(self, ast: Node) -> None:
         """验证关键字"""

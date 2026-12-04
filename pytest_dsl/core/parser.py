@@ -98,7 +98,8 @@ def p_metadata_items(p):
 def p_metadata_item(p):
     '''metadata_item : NAME_KEYWORD COLON metadata_value
                     | DESCRIPTION_KEYWORD COLON metadata_value
-                    | TAGS_KEYWORD COLON LBRACKET tags RBRACKET
+                    | TAGS_KEYWORD COLON LBRACKET tags_opt RBRACKET
+                    | CATEGORY_KEYWORD COLON metadata_value
                     | AUTHOR_KEYWORD COLON metadata_value
                     | DATE_KEYWORD COLON DATE
                     | DATE_KEYWORD COLON STRING
@@ -129,6 +130,15 @@ def p_metadata_value(p):
                      | NULL
                      | NONE'''
     p[0] = p[1]
+
+
+def p_tags_opt(p):
+    '''tags_opt : tags
+                | empty'''
+    if p[1]:
+        p[0] = p[1]
+    else:
+        p[0] = []
 
 
 def p_tags(p):
@@ -445,8 +455,41 @@ def p_data_source(p):
 
 
 def p_custom_keyword(p):
-    '''custom_keyword : FUNCTION ID LPAREN param_definitions RPAREN DO statements END'''  # noqa: E501
-    p[0] = Node('CustomKeyword', [p[4], p[7]], p[2])
+    '''custom_keyword : FUNCTION ID LPAREN param_definitions RPAREN DO keyword_metadata statements END
+                      | FUNCTION ID LPAREN param_definitions RPAREN DO statements END'''  # noqa: E501
+    line_number = getattr(p.slice[1], 'lineno', None)
+    if len(p) == 10:
+        p[0] = Node('CustomKeyword', [p[4], p[8], p[7]], p[2],
+                    line_number=line_number)
+    else:
+        p[0] = Node('CustomKeyword', [p[4], p[7]], p[2],
+                    line_number=line_number)
+
+
+def p_keyword_metadata(p):
+    '''keyword_metadata : keyword_metadata_items'''
+    p[0] = Node('KeywordMetadata', p[1])
+
+
+def p_keyword_metadata_items(p):
+    '''keyword_metadata_items : keyword_metadata_item keyword_metadata_items
+                              | keyword_metadata_item'''
+    if len(p) == 3:
+        p[0] = [p[1]] + p[2]
+    else:
+        p[0] = [p[1]]
+
+
+def p_keyword_metadata_item(p):
+    '''keyword_metadata_item : TAGS_KEYWORD COLON LBRACKET tags_opt RBRACKET
+                             | CATEGORY_KEYWORD COLON metadata_value
+                             | DESCRIPTION_KEYWORD COLON metadata_value
+                             | RETURNS_KEYWORD COLON metadata_value'''
+    line_number = getattr(p.slice[1], 'lineno', None)
+    if p[1] == '@tags':
+        p[0] = Node('@tags', value=p[4], line_number=line_number)
+    else:
+        p[0] = Node(p[1], value=p[3], line_number=line_number)
 
 
 def p_param_definitions(p):
@@ -670,6 +713,8 @@ TOKEN_LABELS = {
     'NAME_KEYWORD': "元信息 '@name'",
     'DESCRIPTION_KEYWORD': "元信息 '@description'",
     'TAGS_KEYWORD': "元信息 '@tags'",
+    'CATEGORY_KEYWORD': "元信息 '@category'",
+    'RETURNS_KEYWORD': "元信息 '@returns'",
     'AUTHOR_KEYWORD': "元信息 '@author'",
     'DATE_KEYWORD': "元信息 '@date'",
     'DATA_KEYWORD': "元信息 '@data'",

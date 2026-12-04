@@ -268,22 +268,33 @@ class DSLExecutor:
         """
         return self.remote_invoker.handle_import(node)
 
-    def _handle_custom_keywords_in_file(self, node):
+    def _handle_custom_keywords_in_file(self, node, source_name="current_file",
+                                        inherit_file_metadata=False):
         """处理文件中的自定义关键字定义
 
         Args:
             node: Start节点
+            source_name: 来源名称
+            inherit_file_metadata: 是否继承文件级 @tags/@category 元信息
         """
         if len(node.children) > 1 and node.children[1].type == 'Statements':
+            from pytest_dsl.core.custom_keyword_manager import (
+                custom_keyword_manager,
+                extract_file_keyword_metadata,
+            )
+            inherited_metadata = (
+                extract_file_keyword_metadata(node)
+                if inherit_file_metadata else None
+            )
             statements_node = node.children[1]
             for stmt in statements_node.children:
                 if stmt.type == 'CustomKeyword':
-                    # 导入自定义关键字管理器
-                    from pytest_dsl.core.custom_keyword_manager import (
-                        custom_keyword_manager)
                     # 注册自定义关键字
                     custom_keyword_manager._register_custom_keyword(
-                        stmt, "current_file")
+                        stmt,
+                        source_name,
+                        inherited_metadata=inherited_metadata,
+                    )
 
     def _handle_start(self, node):
         """处理开始节点"""
@@ -432,7 +443,11 @@ class DSLExecutor:
                 ast = self._parse_dsl_content(content)
 
                 # 只处理自定义关键字，不执行测试流程
-                self._handle_custom_keywords_in_file(ast)
+                self._handle_custom_keywords_in_file(
+                    ast,
+                    source_name=file_path,
+                    inherit_file_metadata=True,
+                )
                 self.imported_files.add(file_path)
             else:
                 # 使用传统方式导入文件

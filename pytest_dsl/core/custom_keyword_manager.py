@@ -6,6 +6,106 @@ from pytest_dsl.core.keyword_manager import keyword_manager
 from pytest_dsl.core.reporting import print_verbose
 
 
+def _extract_tag_values(raw_tags) -> list:
+    """从 AST 标签节点列表中提取去重保序的标签文本。"""
+    result = []
+    seen = set()
+    if not raw_tags:
+        return result
+
+    for tag in raw_tags:
+        value = tag.value if hasattr(tag, 'value') else tag
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text and text not in seen:
+            seen.add(text)
+            result.append(text)
+    return result
+
+
+def extract_file_keyword_metadata(ast: Node) -> dict:
+    """从资源文件 AST 的文件级 Metadata 中提取可继承的关键字默认元信息。"""
+    metadata = {
+        'tags': [],
+        'category': None,
+    }
+    if not ast or ast.type != 'Start' or not ast.children:
+        return metadata
+
+    metadata_node = ast.children[0]
+    if not metadata_node or metadata_node.type != 'Metadata':
+        return metadata
+
+    tags = []
+    seen_tags = set()
+    for item in metadata_node.children:
+        if item.type == '@tags':
+            for tag in _extract_tag_values(item.value):
+                if tag not in seen_tags:
+                    seen_tags.add(tag)
+                    tags.append(tag)
+        elif item.type == '@category' and item.value is not None:
+            category = str(item.value).strip()
+            if category:
+                metadata['category'] = category
+
+    metadata['tags'] = tags
+    return metadata
+
+
+def extract_custom_keyword_metadata(node: Node,
+                                    inherited_metadata: dict = None) -> dict:
+    """从 CustomKeyword AST 节点中提取元信息，并合并可继承的文件级元信息。"""
+    inherited = inherited_metadata or {}
+    tags = []
+    seen_tags = set()
+
+    for tag in inherited.get('tags') or []:
+        text = str(tag).strip()
+        if text and text not in seen_tags:
+            seen_tags.add(text)
+            tags.append(text)
+
+    category = inherited.get('category')
+    description = None
+    returns = None
+
+    metadata_node = None
+    if node and getattr(node, 'children', None):
+        for child in node.children[2:]:
+            if isinstance(child, Node) and child.type == 'KeywordMetadata':
+                metadata_node = child
+                break
+
+    if metadata_node:
+        for item in metadata_node.children:
+            if item.type == '@tags':
+                for tag in _extract_tag_values(item.value):
+                    if tag not in seen_tags:
+                        seen_tags.add(tag)
+                        tags.append(tag)
+            elif item.type == '@category' and item.value is not None:
+                val = str(item.value).strip()
+                if val:
+                    category = val
+            elif item.type == '@description' and item.value is not None:
+                val = str(item.value).strip()
+                if val:
+                    description = val
+            elif item.type == '@returns' and item.value is not None:
+                val = str(item.value).strip()
+                if val:
+                    returns = val
+
+    return {
+        'tags': tags,
+        'category': category,
+        'description': description,
+        'returns': returns,
+    }
+
+
 class CustomKeywordManager:
     """自定义关键字管理器
 
@@ -260,15 +360,22 @@ class CustomKeywordManager:
                 self.load_resource_file(imported_file)
 
     def _register_keywords_from_ast(self, ast: Node,
-                                    source_name: str) -> None:
+                                    source_name: str,
+                                    inherit_file_metadata: bool = True) -> None:
         """从AST中注册关键字（重构后的版本）
 
         Args:
             ast: 抽象语法树
             source_name: 来源名称
+            inherit_file_metadata: 是否继承文件级 @tags/@category 元信息
         """
         if ast.type != 'Start' or len(ast.children) < 2:
             return
+
+        inherited_metadata = (
+            extract_file_keyword_metadata(ast)
+            if inherit_file_metadata else None
+        )
 
         # 遍历语句节点
         statements_node = ast.children[1]
@@ -277,19 +384,26 @@ class CustomKeywordManager:
 
         for node in statements_node.children:
             if node.type in ['CustomKeyword', 'Function']:
-                self._register_custom_keyword(node, source_name)
+                self._register_custom_keyword(
+                    node, source_name, inherited_metadata=inherited_metadata
+                )
 
-    def _register_custom_keyword(self, node: Node, file_path: str) -> None:
+    def _register_custom_keyword(self, node: Node, file_path: str,
+                                 inherited_metadata: dict = None) -> None:
         """注册自定义关键字
 
         Args:
             node: 关键字节点
             file_path: 资源文件路径
+            inherited_metadata: 可选的文件级继承元信息
         """
         # 提取关键字信息
         keyword_name = node.value
         params_node = node.children[0]
         body_node = node.children[1]
+        keyword_metadata = extract_custom_keyword_metadata(
+            node, inherited_metadata=inherited_metadata
+        )
 
         # 构建参数列表
         parameters = []
@@ -314,8 +428,7 @@ class CustomKeywordManager:
 
             param_mapping[param_name] = param_name
 
-        # 注册自定义关键字到关键字管理器
-        @keyword_manager.register(keyword_name, parameters)
+        # 定义自定义关键字执行器
         def custom_keyword_executor(**kwargs):
             """自定义关键字执行器"""
             # 检查递归调用深度
@@ -391,6 +504,18 @@ class CustomKeywordManager:
                 custom_keyword_executor._call_stack = call_stack
 
             return result
+
+        if keyword_metadata.get('description'):
+            custom_keyword_executor.__doc__ = keyword_metadata['description']
+
+        # 注册自定义关键字到关键字管理器
+        keyword_manager.register(
+            keyword_name,
+            parameters,
+            category=keyword_metadata.get('category'),
+            tags=keyword_metadata.get('tags') or None,
+            returns=keyword_metadata.get('returns'),
+        )(custom_keyword_executor)
 
         print_verbose(f"已注册自定义关键字: {keyword_name} 来自文件: {file_path}")
 
@@ -478,12 +603,17 @@ class CustomKeywordManager:
 
             # 查找指定的关键字定义
             if ast.type == 'Start' and len(ast.children) >= 2:
+                inherited_metadata = extract_file_keyword_metadata(ast)
                 statements_node = ast.children[1]
                 if statements_node.type == 'Statements':
                     for node in statements_node.children:
                         if (node.type in ['CustomKeyword', 'Function'] and
                                 node.value == keyword_name):
-                            self._register_custom_keyword(node, source_name)
+                            self._register_custom_keyword(
+                                node,
+                                source_name,
+                                inherited_metadata=inherited_metadata,
+                            )
                             return True
 
             raise ValueError(f"在DSL内容中未找到关键字定义: {keyword_name}")

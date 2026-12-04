@@ -169,6 +169,13 @@ class KeywordLoader:
         if ast.type != 'Start' or len(ast.children) < 2:
             return custom_keywords
 
+        from pytest_dsl.core.custom_keyword_manager import (
+            extract_custom_keyword_metadata,
+            extract_file_keyword_metadata,
+        )
+
+        inherited_metadata = extract_file_keyword_metadata(ast)
+
         # 遍历语句节点
         statements_node = ast.children[1]
         if statements_node.type != 'Statements':
@@ -178,6 +185,9 @@ class KeywordLoader:
             # 支持两种格式：CustomKeyword（旧格式）和Function（新格式）
             if node.type in ['CustomKeyword', 'Function']:
                 keyword_name = node.value
+                keyword_metadata = extract_custom_keyword_metadata(
+                    node, inherited_metadata=inherited_metadata
+                )
 
                 # 提取参数信息
                 params_node = node.children[0] if node.children else None
@@ -207,7 +217,11 @@ class KeywordLoader:
                     'file': file_path,
                     'node': node,
                     'type': 'project_custom',
-                    'parameters': parameters
+                    'parameters': parameters,
+                    'tags': set(keyword_metadata.get('tags') or []),
+                    'category': keyword_metadata.get('category'),
+                    'description': keyword_metadata.get('description'),
+                    'returns': keyword_metadata.get('returns'),
                 }
 
         return custom_keywords

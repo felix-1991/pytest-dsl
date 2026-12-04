@@ -52,6 +52,8 @@ tokens = [
     'NAME_KEYWORD',
     'DESCRIPTION_KEYWORD',
     'TAGS_KEYWORD',
+    'CATEGORY_KEYWORD',
+    'RETURNS_KEYWORD',
     'AUTHOR_KEYWORD',
     'DATE_KEYWORD',
     'DATA_KEYWORD',  # Add new token for @data keyword
@@ -225,6 +227,16 @@ def t_DESCRIPTION_KEYWORD(t):
 
 def t_TAGS_KEYWORD(t):
     r'@tags'
+    return t
+
+
+def t_CATEGORY_KEYWORD(t):
+    r'@category'
+    return t
+
+
+def t_RETURNS_KEYWORD(t):
+    r'@returns'
     return t
 
 
