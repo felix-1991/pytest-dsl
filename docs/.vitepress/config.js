@@ -55,7 +55,9 @@ export default defineConfig({
         {
           text: '进阶功能',
           items: [
-            { text: '自定义关键字', link: '/guide/custom-keywords' },
+            { text: '自定义关键字概览', link: '/guide/custom-keywords' },
+            { text: 'DSL内自定义关键字', link: '/guide/custom-keywords-dsl' },
+            { text: 'Python自定义关键字', link: '/guide/custom-keywords-python' },
             { text: '资源文件', link: '/guide/resource-files' },
             { text: 'HTTP API测试', link: '/guide/http-testing' },
             { text: 'Web UI测试', link: '/guide/ui-testing' },

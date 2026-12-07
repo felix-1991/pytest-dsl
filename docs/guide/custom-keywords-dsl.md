@@ -17,6 +17,12 @@ DSL内自定义关键字是在`.dsl`测试文件中使用`function`关键字定�
 
 ```python
 function 关键字名称 (参数1, 参数2="默认值") do
+    # 可选：关键字元信息（必须位于首条可执行语句之前）
+    @tags: [标签1, "标签2"]
+    @category: "业务/模块"
+    @description: "关键字用途说明"
+    @returns: "str"
+
     # 关键字实现逻辑
     [内置关键字], 参数: ${参数1}
     return ${结果}
@@ -32,6 +38,119 @@ end
 # 使用默认值
 结果 = [关键字名称], 参数1: 值1  # 参数2使用默认值
 ```
+
+## 关键字元信息
+
+从 `v0.38.0` 起，DSL 自定义关键字支持在 `function ... do` 块体开头声明元信息，让 DSL 关键字拥有与 Python 自定义关键字一致的分类、标签、文档说明和返回类型契约。
+
+### 支持的元信息指令
+
+| 指令 | 写法示例 | 说明 |
+|------|----------|------|
+| `@tags` | `@tags: [认证, "v2.0", 登录]` | 标签列表，元素支持标识符或字符串；允许写多行 `@tags`，解析时自动合并并保序去重 |
+| `@category` | `@category: "业务/认证"` | 功能分类，支持 `/` 分隔的多级分类；重复声明时以后者为准 |
+| `@description` | `@description: "执行用户登录并返回令牌"` | 关键字说明文档，支持单行字符串或三引号（`"""..."""` / `'''...'''`）多行字符串 |
+| `@returns` | `@returns: "str"` | 返回值类型声明（如 `"str"`、`"int"`、`"dict"`、`"list[dict]"`、`"any"`） |
+
+> **语法位置与兼容性说明：**
+> - 关键字元信息**必须写在 `function ... (...) do` 之后、第一条可执行语句之前**；
+> - 所有元信息均为可选，不写元信息的 `function` 与历史写法完全兼容；
+> - `tags` 等名称仍可正常作为参数名或变量名使用（例如 `function 示例 (参数1, tags="默认") do`）；
+> - `@description` 仅用于文档说明，即使文本中包含 `Returns:` 段落也不会自动推导返回契约，返回类型需通过 `@returns` 显式声明；
+> - `@returns`、`@category`、`@description` 的取值必须是单个字符串或标识符，不支持列表等写法（如 `@returns: ["int"]` 会直接报解析错误并定位行号）。
+
+```python
+function 用户登录 (用户名, 密码="123456") do
+    @tags: [认证, "v2.0", 登录]
+    @tags: [登录, 核心]
+    @category: "业务/认证"
+    @description: """
+    根据用户名和密码执行登录，并返回会话令牌。
+    """
+    @returns: "str"
+
+    令牌 = "token-${用户名}"
+    return ${令牌}
+end
+```
+
+上面定义的 `用户登录` 关键字在注册后将具备：
+- `tags`: `{"认证", "v2.0", "登录", "核心"}`（多次 `@tags` 自动合并去重）
+- `category`: `"业务/认证"`
+- `documentation`: 多行说明文本
+- `returns`: `{"type": "str", "description": ""}`
+
+### 资源文件继承与用例文件隔离
+
+#### 1. `.resource` 资源文件支持文件级继承
+
+在 `.resource` 资源文件顶部声明的 `@tags` 和 `@category`，会自动被该文件中定义的所有 `function` 继承：
+
+- **`@tags` 合并去重**：关键字内部声明的 `@tags` 会追加在文件级 `@tags` 之后并去重；
+- **`@category` 覆盖**：关键字未声明 `@category` 时沿用文件级分类，声明后则覆盖文件级分类；
+- **`@description` / `@returns` 不继承**：仅作用于声明它们的关键字本身。
+
+```python
+# resources/auth_keywords.resource
+@name: "认证关键字库"
+@description: "提供用户认证相关自定义关键字"
+@tags: [公共, 认证]
+@category: "业务/认证"
+
+function 用户登录 (用户名, 密码="default") do
+    @tags: [登录, 认证]
+    @description: "根据用户名密码生成会话令牌"
+    @returns: "str"
+
+    return "token:${用户名}:${密码}"
+end
+
+function 仅继承元信息 (值) do
+    # 自动继承 tags={公共, 认证} 与 category="业务/认证"
+    return "ok:${值}"
+end
+
+function 覆盖分类关键字 () do
+    @tags: [专项]
+    @category: "业务/专项"
+    # 最终 tags={公共, 认证, 专项}，category="业务/专项"
+    return "special"
+end
+```
+
+#### 2. `.dsl` 测试文件内联关键字相互隔离
+
+普通 `.dsl` 测试文件顶部的 `@tags`（如 `@tags: [smoke, regression]`）属于**测试用例标签**，**不会泄漏**到该测试文件内联定义的 `function` 自定义关键字中；内联关键字仅保留其内部声明的元信息。
+
+```python
+@name: "用例标签隔离示例"
+@tags: [smoke, regression]
+
+function 内联工具 (输入) do
+    @tags: [内联工具]
+    return "tagged:${输入}"
+end
+# 该关键字的 tags 仅为 {"内联工具"}，不包含 smoke / regression
+```
+
+> 使用平台 Hook 加载用例时遵循同样原则：自动扫描的平台用例不会把用例级元信息泄漏给关键字，仅当通过 `@import` 显式作为资源导入时才继承文件级 `@tags` 与 `@category`。
+
+### 检索、校验与远程传播
+
+为 DSL 自定义关键字补齐元信息后，会在整个工具链中生效：
+
+- **CLI 检索与分组**：使用 `pytest-dsl-list` 可按功能分类与标签筛选或分组：
+  ```bash
+  # 按自定义功能分类和标签筛选，并按功能分类分组输出
+  pytest-dsl-list --format text --functional-category "业务/认证" --tags 认证 --group-by functional
+
+  # 导出 JSON，包含 tags、documentation 和 returns 字段
+  pytest-dsl-list --format json --functional-category "业务/认证"
+  ```
+- **静态解析与校验**：
+  - 资源文件中出现非法元信息语法（如 `@returns: ["int"]`）会明确提示错误行号，且不会部分加载后续关键字；
+  - `DSLValidator` 会对空 `@tags`（如 `[]` 或纯空白字符串）以及空的 `@description` / `@category` / `@returns` 输出元数据警告。
+- **远程关键字契约**：远程关键字服务端暴露 DSL 自定义关键字时，契约自动携带 `tags`、`category`、`documentation` 和 `returns`，客户端注册远程别名后仍可按分类与标签检索。
 
 ## 快速入门示例
 
@@ -659,9 +778,15 @@ end
 **resources/api/http_utils.resource:**
 ```python
 @name: "HTTP工具关键字"
+@tags: [公共, API]
+@category: "业务/认证"
 @import: "../common/utils.resource"  # 可以导入其他资源文件
 
 function 登录获取Token (用户名, 密码) do
+    @tags: [登录]
+    @description: "通过用户名密码登录并返回访问令牌"
+    @returns: "str"
+
     # 使用导入的格式化消息关键字
     登录消息 = [格式化消息], 模板: "用户登录", 变量值: ${用户名}
     [打印], 内容: ${登录消息}

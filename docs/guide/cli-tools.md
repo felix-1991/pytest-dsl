@@ -56,9 +56,9 @@ pytest-dsl-list --filter http
 pytest-dsl-list --filter assert --format text
 ```
 
-#### --category (类别过滤)
+#### --category (来源类别过滤)
 
-按关键字类别进行过滤：
+按关键字来源类别进行过滤：
 
 - `builtin`: 内置关键字
 - `plugin`: 插件关键字
@@ -76,6 +76,47 @@ pytest-dsl-list --category plugin --format text
 
 # 只查看项目自定义关键字
 pytest-dsl-list --category project_custom --format html
+```
+
+#### --functional-category (功能分类过滤)
+
+按关键字的功能分类名称进行筛选（支持内置分类以及在 Python 或 DSL `@category` 中声明的自定义多级分类，例如 `HTTP`、`系统/等待`、`业务/认证`、`业务/订单`；`all` 表示全部，默认）：
+
+```bash
+# 按自定义多级功能分类筛选
+pytest-dsl-list --format text --functional-category "业务/认证"
+
+# 按顶层或二级功能分类筛选
+pytest-dsl-list --format text --functional-category "系统/等待"
+```
+
+#### --tags (标签过滤)
+
+按关键字标签进行筛选，可一次指定多个标签（关键字需同时包含所有指定标签）。适用于 Python 关键字的 `tags` 参数以及 DSL 自定义关键字通过 `@tags` 声明（含从 `.resource` 文件继承）的标签：
+
+```bash
+# 筛选包含单个标签的关键字
+pytest-dsl-list --format text --tags 认证
+
+# 筛选同时包含多个标签的关键字
+pytest-dsl-list --format text --tags 认证 登录
+```
+
+#### --group-by (分组方式)
+
+控制输出时的分组方式，支持四种模式：
+
+- `source`（默认）：按关键字来源分组（内置、插件、项目自定义、远程等）
+- `functional`：按功能分类多级分组（例如 `=== 业务 ===` → `-- 订单 --`）
+- `tags`：按标签分组
+- `flat`：平铺展示，不分组
+
+```bash
+# 按功能分类分组，结合自定义分类和标签筛选
+pytest-dsl-list --format text --functional-category "业务/订单" --tags 下单 --group-by functional
+
+# 按标签分组查看项目自定义关键字
+pytest-dsl-list --format text --category project_custom --group-by tags
 ```
 
 #### --include-remote (包含远程关键字)
@@ -197,15 +238,20 @@ JSON输出格式：
 }
 ```
 
-#### 5. 检查项目自定义关键字
+#### 5. 检查项目自定义关键字（含元信息筛选）
 
 ```bash
 # 查看项目中定义的自定义关键字
 pytest-dsl-list --category project_custom --format text
 
+# 按 DSL/Python 自定义关键字的 @category 和 @tags 筛选并按功能分类分组
+pytest-dsl-list --format text --functional-category "业务/认证" --tags 认证 --group-by functional
+
 # 生成自定义关键字文档
 pytest-dsl-list --category project_custom --format html -o custom_keywords.html
 ```
+
+当关键字通过 Python 装饰器或 DSL 元信息（`@tags`、`@category`、`@description`、`@returns`）声明了完整元数据时，`text` 输出会自动展示标签、说明和返回类型，`json` 输出也会包含 `tags`、`documentation` 与 `returns` 字段（且 `--format json` 输出到标准输出时，加载诊断信息会输出到 `stderr`，便于直接交给 `jq` 或脚本解析）。
 
 ### 输出格式对比
 
