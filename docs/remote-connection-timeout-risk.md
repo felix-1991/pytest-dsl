@@ -36,8 +36,8 @@ XMLRPCCallError: XML-RPC调用超时
 `self._connect_timeout` 默认 5.0，`_rpc_call` 在**每次调用前**都用
 `sync_config['connect_timeout']` 覆盖 transport 上的建连超时：
 
-- [keyword_client.py:220](../pytest_dsl/remote/keyword_client.py)
-- [keyword_client.py:74](../pytest_dsl/remote/keyword_client.py)
+- [keyword_client.py:220](https://github.com/felix-1991/pytest-dsl/blob/0811c13a1c5731596dd8da87ea26ccfc909dfbe3/pytest_dsl/remote/keyword_client.py#L220)
+- [keyword_client.py:74](https://github.com/felix-1991/pytest-dsl/blob/0811c13a1c5731596dd8da87ea26ccfc909dfbe3/pytest_dsl/remote/keyword_client.py#L74)
 
 跨网段（10.74.x）场景下 5 秒偏紧：一次 SYN 重传（1s + 2s + 4s）就能吃掉
 整个预算。用户即便想调大，也没有对外暴露的配置入口说明。
